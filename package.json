@@ -1,0 +1,1 @@
+{"name":"findly-shop","private":true,"type":"module","scripts":{"test":"node --test","deploy":"npm test && npx --yes wrangler@4.176.0 deploy --keep-vars","check":"npm test && npx --yes wrangler@4.176.0 deploy --dry-run"}}
