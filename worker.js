@@ -55,7 +55,71 @@ async function search(q,g,key){
  }
  return [];
 }
-export const VERSION="3.1.0";
+
+// ---- השוואת מחירים: Google Shopping + Immersive Product (SerpApi) ----
+const txt=(v,n=60)=>typeof v==="string"?v.replace(/[\u0000-\u001f]/g," ").trim().slice(0,n):"";
+const num=v=>typeof v==="number"&&Number.isFinite(v)?v:undefined;
+async function serp(params,key){
+ const r=await fetch("https://serpapi.com/search.json?"+new URLSearchParams({...params,api_key:key}),
+  {redirect:"manual",signal:AbortSignal.timeout(9000)});
+ if(!r.ok)throw Error(String(r.status));
+ const j=await r.json();
+ if(j.error&&!/no results|hasn.t returned any results/i.test(j.error))throw Error("api");
+ return j;
+}
+export function store(x){
+ let u;
+ try{u=new URL(x?.link)}catch{return}
+ if(u.protocol!=="https:"||u.username||u.password||u.port)return;
+ if(/(^|\.)google\.[a-z.]+$/i.test(u.hostname)||u.href.length>1500)return; // אסור להפנות לדפי גוגל
+ const name=txt(x.name,40);
+ if(!name)return;
+ u.hash="";
+ for(const k of [...u.searchParams.keys()])if(/^(utm_|gclid$|srsltid$|_x_)/i.test(k))u.searchParams.delete(k);
+ const money=v=>typeof v==="string"&&/\d/.test(v)&&v.length<30?txt(v,30):"";
+ const total=num(x.extracted_total),price=num(x.extracted_price);
+ return {name,url:u.href,price:money(x.price),shipping:txt(x.shipping,30),total:money(x.total),
+  rating:num(x.rating),reviews:num(x.reviews),sort:total??price??Infinity};
+}
+export function card(p){
+ const stores=p.stores.slice(0,5);
+ const lines=[txt(p.title,120)];
+ if(p.rating)lines.push("⭐ "+p.rating+(p.reviews?" ("+p.reviews+" ביקורות)":""));
+ lines.push("");
+ for(const s of stores){
+  let l="• "+s.name+": "+(s.price||"מחיר בחנות");
+  if(s.shipping)l+=" + משלוח "+s.shipping;
+  if(s.total)l+=" = "+s.total;
+  if(s.rating)l+=" ⭐"+s.rating+(s.reviews?" ("+s.reviews+")":"");
+  lines.push(l);
+ }
+ lines.push("","המחירים מגוגל Shopping · יש לאמת בחנות");
+ const reply_markup={inline_keyboard:stores.map(s=>[{text:(s.name+(s.price?" · "+s.price:"")).slice(0,60),url:s.url}])};
+ return {text:lines.join("\n").slice(0,1000),photo:p.photo,reply_markup};
+}
+export async function compare(q,key,max=2){
+ const j=await serp({engine:"google_shopping",q,gl:"il",hl:"he"},key);
+ const seen=new Set(),picks=[];
+ for(const x of j.shopping_results||[]){
+  const id=x.product_id||x.title;
+  if(!x.immersive_product_page_token||typeof x.title!=="string"||seen.has(id))continue;
+  seen.add(id);picks.push(x);
+  if(picks.length>=max)break;
+ }
+ const details=await Promise.allSettled(picks.map(x=>
+  serp({engine:"google_immersive_product",page_token:x.immersive_product_page_token,more_stores:"1"},key)));
+ const out=[],errors=[];
+ details.forEach((d,i)=>{
+  if(d.status==="rejected"){errors.push(d.reason.message);return}
+  const stores=(d.value.product_results?.stores||[]).map(store).filter(Boolean).sort((a,b)=>a.sort-b.sort);
+  if(!stores.length)return;
+  const x=picks[i],pr=d.value.product_results||{};
+  const photo=[x.thumbnail,pr.thumbnails?.[0]].find(v=>/^https:\/\//.test(v||""));
+  out.push({title:txt(pr.title||x.title,120),rating:num(pr.rating)??num(x.rating),reviews:num(pr.reviews)??num(x.reviews),stores,photo});
+ });
+ return {products:out,errors};
+}
+export const VERSION="3.2.0";
 const TG="https://api.telegram.org/bot";
 // לוג מובנה: אף פעם לא כולל סודות או טקסט חיפוש של משתמשים
 function log(event,data={}){console.log(JSON.stringify({app:"findly",v:VERSION,event,...data}))}
@@ -136,10 +200,36 @@ export default {
    }
    if(cmd==="/status")return say(await status(e,url.origin));
    if(cmd==="/start")return say("ברוך הבא ל־Findly 🛍\nשלח שם מוצר בעברית או באנגלית ואחפש לך אותו ב־Temu, AliExpress ובחנויות בישראל.\n/status – אבחון המערכת\n/id – מזהה הצ׳אט שלך");
-   if(!q||cmd||q.length>100)
-    return say("Findly "+VERSION+" · שלח שם מוצר או דגם עד 100 תווים.");
+   const global=cmd==="/global";
+   const query=global?q.slice(7).trim():q;
+   if(!query||(cmd&&!global)||query.length>100)
+    return say("Findly "+VERSION+" · שלח שם מוצר או דגם עד 100 תווים.\nהשוואת מחירים בין חנויות היא ברירת המחדל. /global שם – חיפוש ישיר ב־Temu, AliExpress וחנויות בישראל.");
    if(!e.SERPAPI_KEY)return say("חסר SERPAPI_KEY ב־Cloudflare. שלח /status לאבחון.");
-   const result=await Promise.allSettled(groups.map(g=>search(q,g,e.SERPAPI_KEY.trim())));
+   if(!global){
+    let c;
+    try{c=await compare(query,e.SERPAPI_KEY.trim(),Number(e.MAX_PRODUCTS)||2)}
+    catch(x){
+     const m=scrub(x.message,e);log("compare_failed",{error:m});
+     return say(m==="401"?"בדוק את מפתח SerpApi":m==="429"?"בדוק את מכסת SerpApi או נסה מאוחר יותר":"ההשוואה נכשלה. נסה שוב או שלח /status.");
+    }
+    if(c.errors.length)log("compare_errors",{errors:c.errors.map(x=>scrub(x,e))});
+    if(c.products.length){
+     for(const p of c.products){
+      const k=card(p);
+      let sent=false;
+      if(k.photo){
+       try{await send("sendPhoto",{photo:k.photo,caption:k.text,reply_markup:k.reply_markup});sent=true}
+       catch(x){log("photo_failed",{error:scrub(x.message,e)})}
+      }
+      if(!sent)await send("sendMessage",{text:k.text,reply_markup:k.reply_markup});
+      if(p!==c.products.at(-1))await new Promise(done=>setTimeout(done,1050));
+     }
+     return;
+    }
+    log("compare_empty",{});
+    await say("לא נמצאה השוואת מחירים. מנסה חיפוש ישיר בחנויות...");
+   }
+   const result=await Promise.allSettled(groups.map(g=>search(query,g,e.SERPAPI_KEY.trim())));
    const rows=result.flatMap(r=>r.value||[]);
    const errors=result.filter(r=>r.reason).map(r=>r.reason.message);
    if(errors.length)log("search_errors",{errors:errors.map(x=>scrub(x,e))});
