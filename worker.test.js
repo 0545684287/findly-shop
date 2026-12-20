@@ -135,7 +135,7 @@ const shopMock=(t,{stores,calls=[]}={})=>t.mock.method(globalThis,'fetch',async(
 })
 const stores=[
  {name:'חנות יקרה',link:'https://expensive.example/p/1?utm_source=x',price:'₪500',extracted_price:500,shipping:'חינם',total:'₪500',extracted_total:500},
- {name:'חנות זולה',link:'https://cheap.example/p/1',price:'₪300',extracted_price:300,shipping:'₪30',total:'₪330',extracted_total:330,rating:4.5,reviews:80},
+ {name:'חנות זולה',link:'https://cheap.example/p/1',price:'₪300',extracted_price:300,shipping:'₪30',shipping_extracted:30,total:'₪330',extracted_total:330,rating:4.5,reviews:80},
  {name:'גוגל',link:'https://www.google.com/shopping/product/1',price:'₪100',extracted_price:100},
  {name:'לא בטוחה',link:'http://insecure.example/p',price:'₪90',extracted_price:90}]
 test('store(): merchant https links only, no google pages, tracking removed',()=>{
@@ -158,14 +158,14 @@ test('default search compares prices, cheapest total first, direct merchant butt
  assert.equal(rows.length,2)
  const first=rows[0].caption||rows[0].text
  assert.ok(first.indexOf('חנות זולה')<first.indexOf('חנות יקרה'))
- assert.match(first,/₪330/)
+ assert.match(first,/דירוג המוצר \(כל המוכרים\)/);assert.match(first,/דירוג החנות: ⭐ 4\.5 \(80\)/);assert.match(first,/סה״כ 330 ₪/);assert.match(first,/מחיר 300 ₪ \+ משלוח 30 ₪/);assert.match(first,/סה״כ 500 ₪ · משלוח חינם/)
  const urls=rows[0].reply_markup.inline_keyboard.map(r=>r[0].url)
  assert.deepEqual(urls,['https://cheap.example/p/1','https://expensive.example/p/1'])
  assert.ok(!/google\./.test(urls.join()))
 })
 test('missing data is never invented',()=>{
  const c=card({title:'T',stores:[store({name:'S',link:'https://s.example/p'})]})
- assert.match(c.text,/מחיר בחנות/)
+ assert.match(c.text,/מחיר: לבדיקה בחנות/)
  assert.doesNotMatch(c.text,/⭐|\d/)
 })
 test('falls back to direct store search when no comparison found',async t=>{
@@ -181,4 +181,9 @@ test('falls back to direct store search when no comparison found',async t=>{
  await worker.fetch(new Request('https://example.org/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':'mock'},body:JSON.stringify({message:{chat:{id:9,type:'private'},text:'shoes'}})}),env,{waitUntil(p){task=p}})
  await task
  assert.ok(rows.some(r=>r.reply_markup?.inline_keyboard[0][0].url==='https://temu.com/goods.html?goods_id=44'||/temu\.com/.test(JSON.stringify(r))))
+})
+
+test('non-shekel prices are shown as given, unknown shipping is stated',()=>{
+ const c=card({title:'T',stores:[store({name:'S',link:'https://s.example/p',price:'$20.00',extracted_price:20})]})
+ assert.match(c.text,/מחיר \$20\.00 · משלוח: לא צוין/)
 })

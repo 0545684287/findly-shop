@@ -76,26 +76,38 @@ export function store(x){
  if(!name)return;
  u.hash="";
  for(const k of [...u.searchParams.keys()])if(/^(utm_|gclid$|srsltid$|_x_)/i.test(k))u.searchParams.delete(k);
- const money=v=>typeof v==="string"&&/\d/.test(v)&&v.length<30?txt(v,30):"";
- const total=num(x.extracted_total),price=num(x.extracted_price);
- return {name,url:u.href,price:money(x.price),shipping:txt(x.shipping,30),total:money(x.total),
-  rating:num(x.rating),reviews:num(x.reviews),sort:total??price??Infinity};
+ const raw=v=>typeof v==="string"&&/\d/.test(v)&&v.length<30?txt(v,30):"";
+ const priceN=num(x.extracted_price),totalN=num(x.extracted_total);
+ const shipText=txt(x.shipping,30);
+ const free=/חינם|free/i.test(shipText)||num(x.shipping_extracted)===0;
+ const shipN=free?0:num(x.shipping_extracted);
+ const ils=/₪|ILS/i.test(String(x.price||"")+String(x.total||""));
+ return {name,url:u.href,ils,priceN,shipN,totalN,free,price:raw(x.price),total:raw(x.total),
+  shipping:shipText,rating:num(x.rating),reviews:num(x.reviews),sort:totalN??priceN??Infinity};
 }
+const RLM="\u200F";
+const ils=n=>n.toLocaleString("en-US",{minimumFractionDigits:n%1?2:0,maximumFractionDigits:2})+" ₪";
+// סכום להצגה: מספר מעוצב כשהמטבע שקל, אחרת הטקסט המקורי מהמקור. לא ממציאים ערכים.
+const amount=(s,n,rawText)=>s.ils&&n!==undefined?ils(n):rawText;
+const MEDALS=["🥇","🥈","🥉","▫️","▫️"];
 export function card(p){
  const stores=p.stores.slice(0,5);
- const lines=[txt(p.title,120)];
- if(p.rating)lines.push("⭐ "+p.rating+(p.reviews?" ("+p.reviews+" ביקורות)":""));
- lines.push("");
- for(const s of stores){
-  let l="• "+s.name+": "+(s.price||"מחיר בחנות");
-  if(s.shipping)l+=" + משלוח "+s.shipping;
-  if(s.total)l+=" = "+s.total;
-  if(s.rating)l+=" ⭐"+s.rating+(s.reviews?" ("+s.reviews+")":"");
-  lines.push(l);
- }
- lines.push("","המחירים מגוגל Shopping · יש לאמת בחנות");
- const reply_markup={inline_keyboard:stores.map(s=>[{text:(s.name+(s.price?" · "+s.price:"")).slice(0,60),url:s.url}])};
- return {text:lines.join("\n").slice(0,1000),photo:p.photo,reply_markup};
+ const lines=[RLM+"🛍 "+txt(p.title,120)];
+ if(p.rating)lines.push(RLM+"⭐ "+p.rating+(p.reviews?" · "+p.reviews.toLocaleString("en-US")+" ביקורות":"")+" · דירוג המוצר (כל המוכרים)");
+ const buttons=[];
+ stores.forEach((s,i)=>{
+  const price=amount(s,s.priceN,s.price),total=amount(s,s.totalN,s.total);
+  const ship=s.free?"משלוח חינם":s.shipN!==undefined&&s.ils?"משלוח "+ils(s.shipN):s.shipping?"משלוח: "+s.shipping:"משלוח: לא צוין";
+  const main=total||price;
+  lines.push("",RLM+MEDALS[i]+" "+s.name);
+  if(s.rating)lines.push(RLM+"דירוג החנות: ⭐ "+s.rating+(s.reviews?" ("+s.reviews.toLocaleString("en-US")+")":""));
+  if(!main)lines.push(RLM+"מחיר: לבדיקה בחנות");
+  else if(total&&price&&total!==price)lines.push(RLM+"סה״כ "+total,RLM+"מחיר "+price+" + "+ship);
+  else lines.push(RLM+(total?"סה״כ ":"מחיר ")+main+" · "+ship);
+  buttons.push([{text:(MEDALS[i]+" "+s.name+(main?" · "+main:"")).slice(0,60),url:s.url}]);
+ });
+ lines.push("",RLM+"ℹ️ מחירים מגוגל Shopping · יש לאמת בחנות");
+ return {text:lines.join("\n").slice(0,1000),photo:p.photo,reply_markup:{inline_keyboard:buttons}};
 }
 export async function compare(q,key,max=2){
  const j=await serp({engine:"google_shopping",q,gl:"il",hl:"he"},key);
@@ -119,7 +131,7 @@ export async function compare(q,key,max=2){
  });
  return {products:out,errors};
 }
-export const VERSION="3.2.0";
+export const VERSION="3.2.1";
 const TG="https://api.telegram.org/bot";
 // לוג מובנה: אף פעם לא כולל סודות או טקסט חיפוש של משתמשים
 function log(event,data={}){console.log(JSON.stringify({app:"findly",v:VERSION,event,...data}))}
