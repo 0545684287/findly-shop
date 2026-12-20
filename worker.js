@@ -42,7 +42,7 @@ async function search(q,g,key){
   const p=new URLSearchParams({engine,api_key:key,gl:"il",hl:"he",safe:"active",
    q:q+" "+(g.length===1?scope:"("+scope+")")});
   const r=await fetch("https://serpapi.com/search.json?"+p,{
-   redirect:"error",signal:AbortSignal.timeout(7000)});
+   redirect:"manual",signal:AbortSignal.timeout(7000)});
   if(!r.ok)throw Error(String(r.status));
   const j=await r.json();
   if(j.error&&!/no results|hasn.t returned any results/i.test(j.error))throw Error("api");
@@ -67,7 +67,7 @@ function scrub(msg,e){
 }
 async function tg(e,method,body,timeout=4000){
  const r=await fetch(TG+String(e.BOT_TOKEN||"").trim()+"/"+method,{
-  method:"POST",redirect:"error",headers:{"Content-Type":"application/json"},
+  method:"POST",redirect:"manual",headers:{"Content-Type":"application/json"},
   body:JSON.stringify(body||{}),signal:AbortSignal.timeout(timeout)});
  let j={};
  try{j=await r.json()}catch{}
@@ -95,7 +95,7 @@ export async function status(e,origin){
  if(e.SERPAPI_KEY){
   try{
    const r=await fetch("https://serpapi.com/account.json?"+new URLSearchParams({api_key:String(e.SERPAPI_KEY).trim()}),
-    {redirect:"error",signal:AbortSignal.timeout(5000)});
+    {redirect:"manual",signal:AbortSignal.timeout(5000)});
    if(!r.ok)throw Error(String(r.status));
    const a=await r.json();
    lines.push("SerpApi: ✅ נותרו "+(a.total_searches_left??a.plan_searches_left??"?")+" חיפושים");

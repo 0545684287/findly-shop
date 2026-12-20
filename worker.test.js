@@ -98,3 +98,24 @@ test('rejection is logged with a reason, not silent',async t=>{
  await chat(t,9,'wrong')
  assert.ok(logs.some(l=>/secret header mismatch/.test(l)))
 })
+
+test('fetch never uses redirect "error" (unsupported on Workers without a flag)',async t=>{
+ const modes=[]
+ t.mock.method(globalThis,'fetch',async(url,opts)=>{
+  modes.push(opts?.redirect)
+  if(url.startsWith('https://serpapi.com/'))return Response.json({organic_results:[]})
+  return Response.json({ok:true,result:{}})
+ })
+ for(const text of ['/start','נעלי ריצה']){
+  let task
+  await worker.fetch(new Request('https://example.org/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':'mock'},body:JSON.stringify({message:{chat:{id:9,type:'private'},text}})}),env,{waitUntil(p){task=p}})
+  await task
+ }
+ assert.ok(modes.length>=3,String(modes))
+ assert.ok(modes.every(m=>m==='manual'),String(modes))
+})
+test('redirect responses are treated as failures, not followed',async t=>{
+ t.mock.method(globalThis,'fetch',async()=>new Response('',{status:302,headers:{location:'https://evil.example'}}))
+ const out=await status({BOT_TOKEN:'t',SERPAPI_KEY:'k'},'https://example.org')
+ assert.match(out,/טלגרם: ❌/)
+})
