@@ -82,7 +82,11 @@ export function store(x){
  const free=/חינם|free/i.test(shipText)||num(x.shipping_extracted)===0;
  const shipN=free?0:num(x.shipping_extracted);
  const ils=/₪|ILS/i.test(String(x.price||"")+String(x.total||""));
- return {name,url:u.href,ils,priceN,shipN,totalN,free,price:raw(x.price),total:raw(x.total),
+ // שוק של מוכרים פרטיים / יד שנייה: מודעה בודדת, לעיתים משומשת או במידה אחת, ולכן לא מדורגת מול חנויות
+ const market=/(^|\.)(ebay|etsy|poshmark|mercari|grailed|vinted|depop|stockx|goat)\./i.test(u.hostname)||/^(ebay|etsy|poshmark|mercari|grailed|vinted|depop|stockx|goat)\b/i.test(name);
+ const notes=[x.details_and_offers,x.tags].flat().map(v=>typeof v==="string"?v:v?.text).filter(v=>typeof v==="string").join(" ");
+ const used=/used|pre-?owned|refurbished|משומש|יד שנייה|מחודש/i.test(notes);
+ return {name,url:u.href,market,used,ils,priceN,shipN,totalN,free,price:raw(x.price),total:raw(x.total),
   shipping:shipText,rating:num(x.rating),reviews:num(x.reviews),sort:totalN??priceN??Infinity};
 }
 const RLM="\u200F";
@@ -91,22 +95,38 @@ const ils=n=>n.toLocaleString("en-US",{minimumFractionDigits:n%1?2:0,maximumFrac
 const amount=(s,n,rawText)=>s.ils&&n!==undefined?ils(n):rawText;
 const MEDALS=["🥇","🥈","🥉","▫️","▫️"];
 export function card(p){
- const stores=p.stores.slice(0,5);
+ const retail=p.stores.filter(s=>!s.market).slice(0,5);
+ const market=p.stores.filter(s=>s.market).slice(0,retail.length?2:4);
  const lines=[RLM+"🛍 "+txt(p.title,120)];
  if(p.rating)lines.push(RLM+"⭐ "+p.rating+(p.reviews?" · "+p.reviews.toLocaleString("en-US")+" ביקורות":"")+" · דירוג המוצר (כל המוכרים)");
  const buttons=[];
- stores.forEach((s,i)=>{
+ const block=(s,icon)=>{
   const price=amount(s,s.priceN,s.price),total=amount(s,s.totalN,s.total);
   const ship=s.free?"משלוח חינם":s.shipN!==undefined&&s.ils?"משלוח "+ils(s.shipN):s.shipping?"משלוח: "+s.shipping:"משלוח: לא צוין";
   const main=total||price;
-  lines.push("",RLM+MEDALS[i]+" "+s.name);
+  lines.push("",RLM+icon+" "+s.name+(s.used?" · משומש":""));
   if(s.rating)lines.push(RLM+"דירוג החנות: ⭐ "+s.rating+(s.reviews?" ("+s.reviews.toLocaleString("en-US")+")":""));
   if(!main)lines.push(RLM+"מחיר: לבדיקה בחנות");
-  else if(total&&price&&total!==price)lines.push(RLM+"סה״כ "+total,RLM+"מחיר "+price+" + "+ship);
+  else if(total&&price&&total!==price){
+   lines.push(RLM+"סה״כ כולל משלוח "+total,RLM+"מחיר "+price+" + "+ship);
+   if(s.priceN>0&&s.shipN>s.priceN*0.5)lines.push(RLM+"⚠️ המשלוח יקר ביחס למחיר");
+  }
   else lines.push(RLM+(total?"סה״כ ":"מחיר ")+main+" · "+ship);
-  buttons.push([{text:(MEDALS[i]+" "+s.name+(main?" · "+main:"")).slice(0,60),url:s.url}]);
- });
- lines.push("",RLM+"ℹ️ מחירים מגוגל Shopping · יש לאמת בחנות");
+  if(s.check==="ok")lines.push(RLM+"✅ המחיר אומת מול דף החנות");
+  else if(s.check==="updated")lines.push(RLM+"🔄 עודכן לפי דף החנות"+(s.googleN!==undefined?" (בגוגל הופיע "+ils(s.googleN)+")":""));
+  else if(s.check==="other")lines.push(RLM+"❔ בדף החנות: "+s.pagePrice+" · לא אומת");
+  else if(s.check==="none")lines.push(RLM+"❔ המחיר לא אומת מול החנות");
+  if(s.mismatch)lines.push(RLM+"⚠️ ייתכן דגם אחר: "+s.mismatch);
+  const label=main?" · "+main+(total&&price&&total!==price?" כולל משלוח":""):"";
+  if(s.check==="ok"||s.check==="updated")icon="✅"+icon;
+  buttons.push([{text:(icon+" "+s.name+label).slice(0,60),url:s.url}]);
+ };
+ retail.forEach((s,i)=>block(s,MEDALS[i]));
+ if(market.length){
+  lines.push("",RLM+"♻️ מוכרים פרטיים – מודעה בודדת, ייתכן משומש, מידה או צבע אחר:");
+  market.forEach(s=>block(s,"♻️"));
+ }
+ lines.push("",RLM+"ℹ️ מחירים מגוגל Shopping · ✅ = נבדק מול דף החנות");
  return {text:lines.join("\n").slice(0,1000),photo:p.photo,reply_markup:{inline_keyboard:buttons}};
 }
 // שלב 1: מועמדים (קריאה אחת). שלב 2: חנויות למוצר שנבחר (קריאה אחת).
@@ -143,11 +163,85 @@ export function picker(list,rid){
  return {text:lines.join("\n").slice(0,3500),
   reply_markup:{inline_keyboard:list.map((c,i)=>[{text:(NUMS[i]+" "+c.title).slice(0,48),callback_data:"p:"+rid+":"+i}])}};
 }
+// ---- אימות מחיר מול דף החנות (ללא עלות SerpApi) ----
+// קוראים את נתוני המוצר שהחנות עצמה מפרסמת (schema.org / meta). חנות שחוסמת נשארת "לא אומת".
+const toNum=v=>{const n=Number(String(v??"").replace(/,/g,""));return Number.isFinite(n)&&n>0?n:undefined};
+export function pageOffer(html){
+ let i=0;
+ while((i=html.indexOf("application/ld+json",i))>=0){
+  const st=html.indexOf(">",i),en=html.indexOf("</script",st);
+  if(st<0||en<0)break;
+  i=en;
+  const raw=html.slice(st+1,en);
+  if(raw.length>100000||!raw.includes("Product"))continue;
+  let j;
+  try{j=JSON.parse(raw)}catch{continue}
+  const stack=[j];let n=0;
+  while(stack.length&&n++<200){
+   const o=stack.pop();
+   if(Array.isArray(o)){stack.push(...o.slice(0,50));continue}
+   if(!o||typeof o!=="object")continue;
+   const t=[o["@type"]].flat();
+   if(t.includes("Product")||t.includes("ProductGroup")){
+    for(const f of [o.offers].flat().filter(v=>v&&typeof v==="object")){
+     const price=toNum(f.price??f.lowPrice??f.priceSpecification?.price);
+     if(price)return {price,currency:String(f.priceCurrency??f.priceSpecification?.priceCurrency??"").toUpperCase().slice(0,3),name:txt(o.name,120)};
+    }
+   }
+   if(o["@graph"])stack.push(o["@graph"]);
+  }
+ }
+ const meta=k=>(html.match(new RegExp("<meta[^>]{0,200}"+k+"[^>]{0,200}content=[\"']([^\"']{1,40})[\"']","i"))||
+  html.match(new RegExp("<meta[^>]{0,200}content=[\"']([^\"']{1,40})[\"'][^>]{0,200}"+k,"i")))?.[1];
+ const price=toNum(meta("(?:product|og):price:amount"));
+ if(price)return {price,currency:String(meta("(?:product|og):price:currency")||"").toUpperCase().slice(0,3),name:""};
+}
+async function fetchPage(url){
+ const r=await fetch(url,{redirect:"follow",signal:AbortSignal.timeout(3500),
+  headers:{"User-Agent":"FindlyBot/1.0 (price check; Telegram @FindlyShop_bot)","Accept":"text/html"}});
+ if(!r.ok||!/html/i.test(r.headers.get("content-type")||"")||!r.body)return "";
+ const reader=r.body.getReader(),dec=new TextDecoder();
+ let out="";
+ while(out.length<300000){
+  const {done,value}=await reader.read();
+  if(done)break;
+  out+=dec.decode(value,{stream:true});
+ }
+ try{await reader.cancel()}catch{}
+ return out;
+}
+const modelNums=t=>String(t||"").match(/\d{2,}/g)||[];
+// מעדכן את החנות לפי מה שנמצא בדף. check: ok | updated | other (מטבע אחר) | none (לא אומת)
+export function applyOffer(s,o,title){
+ s.check="none";
+ if(!o)return s;
+ const want=modelNums(title);
+ if(o.name&&want.length&&!want.some(n=>o.name.includes(n))){s.mismatch=txt(o.name,60);s.sort+=1e9}
+ if(!/^(ILS|NIS)$/.test(o.currency)||!s.ils){
+  if(o.currency){s.check="other";s.pagePrice=o.price.toLocaleString("en-US",{maximumFractionDigits:2})+" "+o.currency}
+  return s;
+ }
+ if(s.priceN!==undefined&&Math.abs(o.price-s.priceN)<=Math.max(1,s.priceN*0.03)){s.check="ok";return s}
+ s.check="updated";s.googleN=s.priceN;s.priceN=o.price;s.price="";s.total="";
+ s.totalN=s.free?o.price:s.shipN!==undefined?Math.round((o.price+s.shipN)*100)/100:undefined;
+ s.sort=(s.totalN??s.priceN)+(s.mismatch?1e9:0);
+ return s;
+}
+export async function verifyStores(p){
+ const pick=[...p.stores.filter(s=>!s.market).slice(0,5),...p.stores.filter(s=>s.market).slice(0,2)];
+ await Promise.allSettled(pick.map(async s=>{
+  let o;
+  try{o=pageOffer(await fetchPage(s.url))}catch{}
+  applyOffer(s,o,p.title);
+ }));
+ p.stores.sort((a,b)=>a.sort-b.sort);
+ return p;
+}
 // זיכרון מטמון (KV). אופציונלי: בלעדיו הבוט ממשיך לעבוד, רק בלי בחירת דגם ובלי חיסכון בקריאות.
 async function kvGet(e,k){try{return e.CACHE?await e.CACHE.get(k,"json"):null}catch{return null}}
 async function kvPut(e,k,v,ttl){try{if(e.CACHE)await e.CACHE.put(k,JSON.stringify(v),{expirationTtl:ttl})}catch{}}
 const SERP_NOTE=m=>m==="401"?"בדוק את מפתח SerpApi":m==="429"?"בדוק את מכסת SerpApi או נסה מאוחר יותר":"";
-export const VERSION="3.3.0";
+export const VERSION="3.4.0";
 const TG="https://api.telegram.org/bot";
 // לוג מובנה: אף פעם לא כולל סודות או טקסט חיפוש של משתמשים
 function log(event,data={}){console.log(JSON.stringify({app:"findly",v:VERSION,event,...data}))}
@@ -234,11 +328,16 @@ export default {
   }
   // חנויות למוצר אחד, עם מטמון של 3 שעות
   async function showProduct(c){
-   let p=await kvGet(e,"d:"+c.id);
+   let p=await kvGet(e,"d3:"+c.id);
    if(p)log("cache_hit",{kind:"details"});
    else{
     p=await details(c,key());
-    if(p.stores.length)await kvPut(e,"d:"+c.id,p,10800);
+    if(p.stores.length&&e.VERIFY!=="off"){
+     await verifyStores(p);
+     log("verify",{ok:p.stores.filter(s=>s.check==="ok").length,updated:p.stores.filter(s=>s.check==="updated").length,
+      unverified:p.stores.filter(s=>s.check==="none"||s.check==="other").length,mismatch:p.stores.filter(s=>s.mismatch).length});
+    }
+    if(p.stores.length)await kvPut(e,"d3:"+c.id,p,10800);
    }
    if(!p.stores.length)return say("לא נמצאו חנויות עם מחיר למוצר הזה. נסה דגם אחר.");
    return sendCard(p);

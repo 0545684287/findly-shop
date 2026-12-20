@@ -158,7 +158,7 @@ test('default search compares prices, cheapest total first, direct merchant butt
  assert.equal(rows.length,2)
  const first=rows[0].caption||rows[0].text
  assert.ok(first.indexOf('חנות זולה')<first.indexOf('חנות יקרה'))
- assert.match(first,/דירוג המוצר \(כל המוכרים\)/);assert.match(first,/דירוג החנות: ⭐ 4\.5 \(80\)/);assert.match(first,/סה״כ 330 ₪/);assert.match(first,/מחיר 300 ₪ \+ משלוח 30 ₪/);assert.match(first,/סה״כ 500 ₪ · משלוח חינם/)
+ assert.match(first,/דירוג המוצר \(כל המוכרים\)/);assert.match(first,/דירוג החנות: ⭐ 4\.5 \(80\)/);assert.match(first,/סה״כ כולל משלוח 330 ₪/);assert.match(first,/מחיר 300 ₪ \+ משלוח 30 ₪/);assert.match(first,/סה״כ 500 ₪ · משלוח חינם/)
  const urls=rows[0].reply_markup.inline_keyboard.map(r=>r[0].url)
  assert.deepEqual(urls,['https://cheap.example/p/1','https://expensive.example/p/1'])
  assert.ok(!/google\./.test(urls.join()))
@@ -252,4 +252,58 @@ test('/setup is owner only and re-registers webhook with callback updates',async
 test('picker text lists each model with price and source',()=>{
  const p=picker([{title:'A',price:'₪10',source:'S'},{title:'B',price:'',source:''}],'abcdefabcdef')
  assert.match(p.text,/1️⃣ A/);assert.match(p.text,/החל מ־₪10 · S/);assert.match(p.text,/2️⃣ B/)
+})
+
+test('private marketplace listings are separated, unranked and flagged; costly shipping is flagged',()=>{
+ const st=[
+  store({name:'eBay - ahlanz',link:'https://www.ebay.com/itm/1',price:'₪112.11',extracted_price:112.11,shipping:'₪272.40',shipping_extracted:272.4,total:'₪384.51',extracted_total:384.51,details_and_offers:[{text:'Pre-owned'}]}),
+  store({name:'Nike IL',link:'https://nike.example/p',price:'₪500',extracted_price:500,shipping:'חינם',total:'₪500',extracted_total:500})]
+ const c=card({title:'Air Max',stores:st})
+ assert.ok(c.text.indexOf('🥇 Nike IL')<c.text.indexOf('♻️ מוכרים פרטיים'))
+ assert.match(c.text,/♻️ eBay - ahlanz · משומש/)
+ assert.match(c.text,/מחיר 112\.11 ₪ \+ משלוח 272\.40 ₪/)
+ assert.match(c.text,/המשלוח יקר ביחס למחיר/)
+ const labels=c.reply_markup.inline_keyboard.map(r=>r[0].text)
+ assert.equal(labels[0],'🥇 Nike IL · 500 ₪')
+ assert.equal(labels[1],'♻️ eBay - ahlanz · 384.51 ₪ כולל משלוח')
+})
+
+import {pageOffer,applyOffer,verifyStores} from './worker.js'
+const ld=o=>'<html><head><script type="application/ld+json">'+JSON.stringify(o)+'</script></head></html>'
+test('pageOffer reads schema.org product price, graph and meta fallback',()=>{
+ assert.deepEqual(pageOffer(ld({'@type':'Product',name:'Air Max 270',offers:{price:'1,299.00',priceCurrency:'ils'}})),{price:1299,currency:'ILS',name:'Air Max 270'})
+ assert.equal(pageOffer(ld({'@graph':[{'@type':'WebPage'},{'@type':['Product'],name:'X',offers:[{'@type':'AggregateOffer',lowPrice:50,priceCurrency:'USD'}]}]})).price,50)
+ assert.equal(pageOffer('<meta property="product:price:amount" content="89.90"><meta property="product:price:currency" content="ILS">').price,89.9)
+ assert.equal(pageOffer('<meta content="12" property="og:price:amount">').price,12)
+ assert.equal(pageOffer('<html>no data</html><script type="application/ld+json">{bad</script>'),undefined)
+})
+const mk=(extra={})=>store({name:'S',link:'https://s.example/p',price:'₪300',extracted_price:300,shipping:'₪30',shipping_extracted:30,total:'₪330',extracted_total:330,...extra})
+test('applyOffer: confirms, corrects, or leaves unverified; never invents',()=>{
+ assert.equal(applyOffer(mk(),{price:302,currency:'ILS',name:''},'Air Max 270').check,'ok')
+ const u=applyOffer(mk(),{price:111,currency:'ILS',name:''},'Air Max 270')
+ assert.deepEqual([u.check,u.priceN,u.totalN,u.googleN,u.sort],['updated',111,141,300,141])
+ const o=applyOffer(mk(),{price:33.74,currency:'USD',name:''},'Air Max 270')
+ assert.deepEqual([o.check,o.priceN,o.pagePrice],['other',300,'33.74 USD'])
+ assert.equal(applyOffer(mk(),undefined,'Air Max 270').check,'none')
+ const m=applyOffer(mk(),{price:300,currency:'ILS',name:'Nike Air Max 2090 Size 11.5'},'Nike Air Max 270')
+ assert.ok(m.mismatch&&m.sort>1e9)
+ assert.equal(applyOffer(mk(),{price:300,currency:'ILS',name:'Nike Air Max 270 React'},'Nike Air Max 270').mismatch,undefined)
+})
+test('verifyStores re-ranks by the real price and the card shows what was checked',async t=>{
+ t.mock.method(globalThis,'fetch',async url=>{
+  if(url.includes('cheap'))return new Response(ld({'@type':'Product',name:'Air Max 270',offers:{price:700,priceCurrency:'ILS'}}),{headers:{'content-type':'text/html'}})
+  if(url.includes('blocked'))return new Response('',{status:403})
+  return new Response(ld({'@type':'Product',name:'Air Max 270',offers:{price:500,priceCurrency:'ILS'}}),{headers:{'content-type':'text/html; charset=utf-8'}})
+ })
+ const p={title:'Air Max 270',stores:[
+  store({name:'Cheap',link:'https://cheap.example/p',price:'₪300',extracted_price:300,shipping:'חינם',total:'₪300',extracted_total:300}),
+  store({name:'Fair',link:'https://fair.example/p',price:'₪500',extracted_price:500,shipping:'חינם',total:'₪500',extracted_total:500}),
+  store({name:'Blocked',link:'https://blocked.example/p',price:'₪600',extracted_price:600,shipping:'חינם',total:'₪600',extracted_total:600})]}
+ await verifyStores(p)
+ assert.deepEqual(p.stores.map(s=>[s.name,s.check]),[['Fair','ok'],['Blocked','none'],['Cheap','updated']])
+ const c=card(p)
+ assert.match(c.text,/✅ המחיר אומת מול דף החנות/)
+ assert.match(c.text,/🔄 עודכן לפי דף החנות \(בגוגל הופיע 300 ₪\)/)
+ assert.match(c.text,/❔ המחיר לא אומת מול החנות/)
+ assert.equal(c.reply_markup.inline_keyboard[0][0].text,'✅🥇 Fair · 500 ₪')
 })
