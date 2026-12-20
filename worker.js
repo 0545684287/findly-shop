@@ -93,13 +93,14 @@ const MEDALS=["🥇","🥈","🥉","▫️","▫️"];
 export function card(p){
  const stores=p.stores.slice(0,5);
  const lines=[RLM+"🛍 "+txt(p.title,120)];
- if(p.rating)lines.push(RLM+"⭐ "+p.rating+(p.reviews?" · "+p.reviews.toLocaleString("en-US")+" ביקורות":""));
+ if(p.rating)lines.push(RLM+"⭐ "+p.rating+(p.reviews?" · "+p.reviews.toLocaleString("en-US")+" ביקורות":"")+" · דירוג המוצר (כל המוכרים)");
  const buttons=[];
  stores.forEach((s,i)=>{
   const price=amount(s,s.priceN,s.price),total=amount(s,s.totalN,s.total);
   const ship=s.free?"משלוח חינם":s.shipN!==undefined&&s.ils?"משלוח "+ils(s.shipN):s.shipping?"משלוח: "+s.shipping:"משלוח: לא צוין";
   const main=total||price;
-  lines.push("",RLM+MEDALS[i]+" "+s.name+(s.rating?"  ⭐ "+s.rating:""));
+  lines.push("",RLM+MEDALS[i]+" "+s.name);
+  if(s.rating)lines.push(RLM+"דירוג החנות: ⭐ "+s.rating+(s.reviews?" ("+s.reviews.toLocaleString("en-US")+")":""));
   if(!main)lines.push(RLM+"מחיר: לבדיקה בחנות");
   else if(total&&price&&total!==price)lines.push(RLM+"סה״כ "+total,RLM+"מחיר "+price+" + "+ship);
   else lines.push(RLM+(total?"סה״כ ":"מחיר ")+main+" · "+ship);

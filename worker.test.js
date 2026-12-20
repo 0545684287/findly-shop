@@ -158,7 +158,7 @@ test('default search compares prices, cheapest total first, direct merchant butt
  assert.equal(rows.length,2)
  const first=rows[0].caption||rows[0].text
  assert.ok(first.indexOf('חנות זולה')<first.indexOf('חנות יקרה'))
- assert.match(first,/סה״כ 330 ₪/);assert.match(first,/מחיר 300 ₪ \+ משלוח 30 ₪/);assert.match(first,/סה״כ 500 ₪ · משלוח חינם/)
+ assert.match(first,/דירוג המוצר \(כל המוכרים\)/);assert.match(first,/דירוג החנות: ⭐ 4\.5 \(80\)/);assert.match(first,/סה״כ 330 ₪/);assert.match(first,/מחיר 300 ₪ \+ משלוח 30 ₪/);assert.match(first,/סה״כ 500 ₪ · משלוח חינם/)
  const urls=rows[0].reply_markup.inline_keyboard.map(r=>r[0].url)
  assert.deepEqual(urls,['https://cheap.example/p/1','https://expensive.example/p/1'])
  assert.ok(!/google\./.test(urls.join()))
