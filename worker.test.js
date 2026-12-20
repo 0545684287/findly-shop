@@ -51,3 +51,50 @@ test('invalid JSON',async()=>{
  const r=await worker.fetch(new Request('https://example.org/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':'mock'},body:'{'}),env)
  assert.equal(r.status,400)
 })
+
+import {status,VERSION} from './worker.js'
+test('health is public and exposes no secrets',async()=>{
+ const r=await worker.fetch(new Request('https://example.org/health'),env)
+ const j=await r.json()
+ assert.deepEqual(j,{ok:true,version:VERSION})
+})
+test('/status is owner only',async t=>{
+ t.mock.method(globalThis,'fetch',async()=>Response.json({ok:true,result:{}}))
+ assert.equal((await chat(t,8,'mock','/status')).rows.length,0)
+})
+test('/status reports env, webhook and never leaks secrets',async t=>{
+ const calls=[]
+ t.mock.method(globalThis,'fetch',async url=>{
+  calls.push(url)
+  if(url.includes('getMe'))return Response.json({ok:true,result:{username:'FindlyShop_bot'}})
+  if(url.includes('getWebhookInfo'))return Response.json({ok:true,result:{url:'https://example.org/telegram',pending_update_count:2,last_error_message:'403 Forbidden',last_error_date:1}})
+  return Response.json({total_searches_left:77})
+ })
+ const out=await status({BOT_TOKEN:'tok123',WEBHOOK_SECRET:'s',SERPAPI_KEY:'key456',OWNER_ID:'9'},'https://example.org')
+ assert.match(out,/@FindlyShop_bot/);assert.match(out,/כתובת תקינה/);assert.match(out,/77/);assert.match(out,/403 Forbidden/)
+ assert.doesNotMatch(out,/tok123|key456/)
+ const missing=await status({},'https://example.org')
+ assert.match(missing,/BOT_TOKEN ❌/)
+})
+test('telegram failure is reported to owner without leaking token',async t=>{
+ const sent=[]
+ t.mock.method(globalThis,'fetch',async(url,opts)=>{
+  if(url.endsWith('/sendMessage')){
+   sent.push(JSON.parse(opts.body))
+   return sent.length===1?Response.json({ok:false,description:'bad token mock'},{status:401}):Response.json({ok:true})
+  }
+  return Response.json({})
+ })
+ let task
+ await worker.fetch(new Request('https://example.org/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':'mock'},body:JSON.stringify({message:{chat:{id:9,type:'private'},text:'/start'}})}),env,{waitUntil(p){task=p}})
+ await task
+ assert.equal(sent.length,2)
+ assert.match(sent[1].text,/401/)
+ assert.doesNotMatch(JSON.stringify(sent),/mock\/sendMessage/)
+})
+test('rejection is logged with a reason, not silent',async t=>{
+ const logs=[]
+ t.mock.method(console,'log',x=>logs.push(x))
+ await chat(t,9,'wrong')
+ assert.ok(logs.some(l=>/secret header mismatch/.test(l)))
+})
