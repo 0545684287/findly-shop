@@ -109,29 +109,45 @@ export function card(p){
  lines.push("",RLM+"ℹ️ מחירים מגוגל Shopping · יש לאמת בחנות");
  return {text:lines.join("\n").slice(0,1000),photo:p.photo,reply_markup:{inline_keyboard:buttons}};
 }
-export async function compare(q,key,max=2){
+// שלב 1: מועמדים (קריאה אחת). שלב 2: חנויות למוצר שנבחר (קריאה אחת).
+export async function candidates(q,key,max=4){
  const j=await serp({engine:"google_shopping",q,gl:"il",hl:"he"},key);
- const seen=new Set(),picks=[];
+ const seen=new Set(),out=[];
  for(const x of j.shopping_results||[]){
-  const id=x.product_id||x.title;
-  if(!x.immersive_product_page_token||typeof x.title!=="string"||seen.has(id))continue;
-  seen.add(id);picks.push(x);
-  if(picks.length>=max)break;
+  const id=txt(String(x.product_id||""),40)||txt(x.title,40);
+  if(!x.immersive_product_page_token||typeof x.title!=="string"||!id||seen.has(id))continue;
+  seen.add(id);
+  out.push({id,title:txt(x.title,120),token:String(x.immersive_product_page_token),
+   thumb:/^https:\/\//.test(x.thumbnail||"")&&x.thumbnail.length<1000?x.thumbnail:undefined,
+   price:typeof x.price==="string"&&/\d/.test(x.price)?txt(x.price,25):"",source:txt(x.source,30),
+   rating:num(x.rating),reviews:num(x.reviews)});
+  if(out.length>=max)break;
  }
- const details=await Promise.allSettled(picks.map(x=>
-  serp({engine:"google_immersive_product",page_token:x.immersive_product_page_token,more_stores:"1"},key)));
- const out=[],errors=[];
- details.forEach((d,i)=>{
-  if(d.status==="rejected"){errors.push(d.reason.message);return}
-  const stores=(d.value.product_results?.stores||[]).map(store).filter(Boolean).sort((a,b)=>a.sort-b.sort);
-  if(!stores.length)return;
-  const x=picks[i],pr=d.value.product_results||{};
-  const photo=[x.thumbnail,pr.thumbnails?.[0]].find(v=>/^https:\/\//.test(v||""));
-  out.push({title:txt(pr.title||x.title,120),rating:num(pr.rating)??num(x.rating),reviews:num(pr.reviews)??num(x.reviews),stores,photo});
- });
- return {products:out,errors};
+ return out;
 }
-export const VERSION="3.2.1";
+export async function details(c,key){
+ const d=await serp({engine:"google_immersive_product",page_token:c.token,more_stores:"1"},key);
+ const pr=d.product_results||{};
+ const stores=(pr.stores||[]).map(store).filter(Boolean).sort((a,b)=>a.sort-b.sort);
+ const photo=[c.thumb,pr.thumbnails?.[0]].find(v=>/^https:\/\//.test(v||""));
+ return {title:txt(pr.title||c.title,120),rating:num(pr.rating)??c.rating,reviews:num(pr.reviews)??c.reviews,stores,photo};
+}
+const NUMS=["1️⃣","2️⃣","3️⃣","4️⃣"];
+export function picker(list,rid){
+ const lines=[RLM+"🔎 מצאתי כמה דגמים. בחר את המתאים להשוואת מחירים:"];
+ list.forEach((c,i)=>{
+  lines.push("",RLM+NUMS[i]+" "+c.title);
+  const info=[c.price&&"החל מ־"+c.price,c.source].filter(Boolean).join(" · ");
+  if(info)lines.push(RLM+info);
+ });
+ return {text:lines.join("\n").slice(0,3500),
+  reply_markup:{inline_keyboard:list.map((c,i)=>[{text:(NUMS[i]+" "+c.title).slice(0,48),callback_data:"p:"+rid+":"+i}])}};
+}
+// זיכרון מטמון (KV). אופציונלי: בלעדיו הבוט ממשיך לעבוד, רק בלי בחירת דגם ובלי חיסכון בקריאות.
+async function kvGet(e,k){try{return e.CACHE?await e.CACHE.get(k,"json"):null}catch{return null}}
+async function kvPut(e,k,v,ttl){try{if(e.CACHE)await e.CACHE.put(k,JSON.stringify(v),{expirationTtl:ttl})}catch{}}
+const SERP_NOTE=m=>m==="401"?"בדוק את מפתח SerpApi":m==="429"?"בדוק את מכסת SerpApi או נסה מאוחר יותר":"";
+export const VERSION="3.3.0";
 const TG="https://api.telegram.org/bot";
 // לוג מובנה: אף פעם לא כולל סודות או טקסט חיפוש של משתמשים
 function log(event,data={}){console.log(JSON.stringify({app:"findly",v:VERSION,event,...data}))}
@@ -164,6 +180,8 @@ export async function status(e,origin){
    const w=await tg(e,"getWebhookInfo",{});
    const want=origin+"/telegram";
    lines.push("Webhook: "+(w.url===want?"✅ כתובת תקינה":"❌ כתובת שונה: "+(w.url||"לא מוגדר")));
+   if(Array.isArray(w.allowed_updates)&&w.allowed_updates.length&&!w.allowed_updates.includes("callback_query"))
+    lines.push("⚠️ כפתורי בחירה חסומים ב־Webhook. שלח /setup לתיקון.");
    lines.push("ממתינות: "+(w.pending_update_count||0)+(w.last_error_message?
     "\nשגיאה אחרונה בטלגרם: "+scrub(w.last_error_message,e)+" ("+new Date(w.last_error_date*1000).toISOString()+")":" · אין שגיאות"));
   }catch(x){lines.push("Webhook: ❌ "+scrub(x.message,e))}
@@ -177,6 +195,7 @@ export async function status(e,origin){
    lines.push("SerpApi: ✅ נותרו "+(a.total_searches_left??a.plan_searches_left??"?")+" חיפושים");
   }catch(x){lines.push("SerpApi: ❌ "+(x.message==="401"?"מפתח לא תקין":scrub(x.message,e)))}
  }
+ lines.push("זיכרון מטמון: "+(e.CACHE?"✅ פעיל":"❌ לא מחובר (הבוט עובד, בלי בחירת דגם)"));
  return lines.join("\n");
 }
 export default {
@@ -191,19 +210,54 @@ export default {
    log("webhook_rejected",{reason:"secret header mismatch or missing"});
    return new Response("Forbidden",{status:403});
   }
-  let m;
-  try{m=(await req.json())?.message}catch{log("invalid_json");return new Response("Invalid JSON",{status:400})}
-  if(m?.chat?.type!=="private"||!Number.isSafeInteger(m.chat.id)||typeof m.text!=="string"){
+  let up;
+  try{up=await req.json()}catch{log("invalid_json");return new Response("Invalid JSON",{status:400})}
+  const cq=up?.callback_query,m=up?.message||cq?.message;
+  if(m?.chat?.type!=="private"||!Number.isSafeInteger(m.chat.id)||(cq?cq.from?.id!==m.chat.id||typeof cq.data!=="string":typeof m.text!=="string")){
    log("update_ignored",{hasMessage:!!m,chatType:m?.chat?.type||null});
    return new Response("OK");
   }
-  const id=m.chat.id,q=(m.text||"").trim();
+  const id=m.chat.id,q=cq?"":(m.text||"").trim();
   const cmd=q.startsWith("/")?q.split(/[\s@]/)[0].toLowerCase():null;
-  log("update",{cmd,len:q.length});
+  log("update",{cmd,len:q.length,callback:!!cq});
   const send=(method,body)=>tg(e,method,{chat_id:id,...body});
   const say=text=>send("sendMessage",{text});
   const isOwner=!!e.OWNER_ID&&String(id)===String(e.OWNER_ID).trim();
+  const key=()=>String(e.SERPAPI_KEY).trim();
+  async function sendCard(p){
+   const k=card(p);
+   if(k.photo){
+    try{return await send("sendPhoto",{photo:k.photo,caption:k.text,reply_markup:k.reply_markup})}
+    catch(x){log("photo_failed",{error:scrub(x.message,e)})}
+   }
+   return send("sendMessage",{text:k.text,reply_markup:k.reply_markup});
+  }
+  // חנויות למוצר אחד, עם מטמון של 3 שעות
+  async function showProduct(c){
+   let p=await kvGet(e,"d:"+c.id);
+   if(p)log("cache_hit",{kind:"details"});
+   else{
+    p=await details(c,key());
+    if(p.stores.length)await kvPut(e,"d:"+c.id,p,10800);
+   }
+   if(!p.stores.length)return say("לא נמצאו חנויות עם מחיר למוצר הזה. נסה דגם אחר.");
+   return sendCard(p);
+  }
   async function run(){
+   if(cq){
+    try{await tg(e,"answerCallbackQuery",{callback_query_id:cq.id,text:isOwner?"משווה מחירים…":""})}catch{}
+    if(!isOwner)return;
+    const mt=cq.data.match(/^p:([a-f0-9]{12}):([0-3])$/);
+    const list=mt&&await kvGet(e,"c:"+mt[1]);
+    const c=list?.[Number(mt[2])];
+    if(!c)return say("הבחירה פגה. שלח את שם המוצר שוב.");
+    if(!e.SERPAPI_KEY)return say("חסר SERPAPI_KEY ב־Cloudflare. שלח /status לאבחון.");
+    try{return await showProduct(c)}
+    catch(x){
+     const er=scrub(x.message,e);log("details_failed",{error:er});
+     return say(SERP_NOTE(er)||"ההשוואה נכשלה. נסה שוב או שלח /status.");
+    }
+   }
    if(cmd==="/id")return say("מזהה הצ׳אט שלך: "+id);
    if(!e.OWNER_ID)return say("מזהה הצ׳אט שלך: "+id+"\nלהפעלה יש להגדיר OWNER_ID ב־Cloudflare.");
    if(!isOwner){
@@ -211,32 +265,51 @@ export default {
     return;
    }
    if(cmd==="/status")return say(await status(e,url.origin));
-   if(cmd==="/start")return say("ברוך הבא ל־Findly 🛍\nשלח שם מוצר בעברית או באנגלית ואחפש לך אותו ב־Temu, AliExpress ובחנויות בישראל.\n/status – אבחון המערכת\n/id – מזהה הצ׳אט שלך");
+   if(cmd==="/setup"){
+    await tg(e,"setWebhook",{url:url.origin+"/telegram",secret_token:e.WEBHOOK_SECRET,allowed_updates:["message","callback_query"]});
+    return say("ה־Webhook הוגדר מחדש לכתובת השרת, כולל כפתורי בחירה. ✅");
+   }
+   if(cmd==="/start")return say("ברוך הבא ל־Findly 🛍\nשלח שם מוצר בעברית או באנגלית, בחר דגם, וקבל השוואת מחירים בין חנויות.\n/global שם – חיפוש ישיר ב־Temu, AliExpress וחנויות בישראל\n/status – אבחון המערכת\n/setup – הגדרת ה־Webhook מחדש\n/id – מזהה הצ׳אט שלך");
    const global=cmd==="/global";
    const query=global?q.slice(7).trim():q;
    if(!query||(cmd&&!global)||query.length>100)
     return say("Findly "+VERSION+" · שלח שם מוצר או דגם עד 100 תווים.\nהשוואת מחירים בין חנויות היא ברירת המחדל. /global שם – חיפוש ישיר ב־Temu, AliExpress וחנויות בישראל.");
    if(!e.SERPAPI_KEY)return say("חסר SERPAPI_KEY ב־Cloudflare. שלח /status לאבחון.");
+   try{await say("🔎 מחפש…")}catch(x){log("ack_failed",{error:scrub(x.message,e)})}
    if(!global){
-    let c;
-    try{c=await compare(query,e.SERPAPI_KEY.trim(),Number(e.MAX_PRODUCTS)||2)}
-    catch(x){
-     const m=scrub(x.message,e);log("compare_failed",{error:m});
-     return say(m==="401"?"בדוק את מפתח SerpApi":m==="429"?"בדוק את מכסת SerpApi או נסה מאוחר יותר":"ההשוואה נכשלה. נסה שוב או שלח /status.");
-    }
-    if(c.errors.length)log("compare_errors",{errors:c.errors.map(x=>scrub(x,e))});
-    if(c.products.length){
-     for(const p of c.products){
-      const k=card(p);
-      let sent=false;
-      if(k.photo){
-       try{await send("sendPhoto",{photo:k.photo,caption:k.text,reply_markup:k.reply_markup});sent=true}
-       catch(x){log("photo_failed",{error:scrub(x.message,e)})}
-      }
-      if(!sent)await send("sendMessage",{text:k.text,reply_markup:k.reply_markup});
-      if(p!==c.products.at(-1))await new Promise(done=>setTimeout(done,1050));
+    const qk="q:"+query.toLowerCase().replace(/\s+/g," ");
+    let list=await kvGet(e,qk);
+    if(list)log("cache_hit",{kind:"search"});
+    else{
+     try{list=await candidates(query,key())}
+     catch(x){
+      const er=scrub(x.message,e);log("compare_failed",{error:er});
+      return say(SERP_NOTE(er)||"ההשוואה נכשלה. נסה שוב או שלח /status.");
      }
-     return;
+     if(list.length)await kvPut(e,qk,list,21600);
+    }
+    if(list.length){
+     try{
+      if(e.CACHE&&list.length>1){
+       const rid=crypto.randomUUID().replace(/-/g,"").slice(0,12);
+       await kvPut(e,"c:"+rid,list,86400);
+       const media=list.map((c,i)=>c.thumb&&{type:"photo",media:c.thumb,caption:NUMS[i]+" "+c.title.slice(0,80)}).filter(Boolean);
+       if(media.length>1){
+        try{await send("sendMediaGroup",{media})}catch(x){log("photo_failed",{error:scrub(x.message,e)})}
+       }
+       return await send("sendMessage",picker(list,rid));
+      }
+      // בלי מטמון אין כפתורי בחירה: מציגים ישירות את המובילים
+      const top=list.slice(0,e.CACHE?1:Number(e.MAX_PRODUCTS)||2);
+      for(const c of top){
+       await showProduct(c);
+       if(c!==top.at(-1))await new Promise(done=>setTimeout(done,1050));
+      }
+      return;
+     }catch(x){
+      const er=scrub(x.message,e);log("details_failed",{error:er});
+      return say(SERP_NOTE(er)||"ההשוואה נכשלה. נסה שוב או שלח /status.");
+     }
     }
     log("compare_empty",{});
     await say("לא נמצאה השוואת מחירים. מנסה חיפוש ישיר בחנויות...");

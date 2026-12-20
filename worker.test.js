@@ -13,7 +13,7 @@ async function chat(t,id=9,secret='mock',text='/global נעלי ריצה'){
     ).map(h=>({title:'test',link:'https://'+h,thumbnail:'https://example.org/a.jpg'}))})
   }
   if(url.endsWith('/sendPhoto'))return new Response('',{status:400})
-  rows.push(JSON.parse(opts.body))
+  const b=JSON.parse(opts.body);if(b.text!=='🔎 מחפש…')rows.push(b)
   return Response.json({ok:true})
  })
  const r=await worker.fetch(new Request('https://example.org/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':secret},body:JSON.stringify({message:{chat:{id,type:'private'},text}})}),env,{waitUntil(p){task=p}})
@@ -149,7 +149,7 @@ test('default search compares prices, cheapest total first, direct merchant butt
  shopMock(t,{stores,calls})
  let task,rows=[]
  t.mock.method(globalThis,'fetch',(orig=>async(url,opts)=>{
-  if(!url.startsWith('https://serpapi.com/'))rows.push(JSON.parse(opts.body))
+  if(!url.startsWith('https://serpapi.com/')){const b=JSON.parse(opts.body);if(b.text!=='🔎 מחפש…')rows.push(b)}
   return orig(url,opts)
  })(globalThis.fetch))
  await worker.fetch(new Request('https://example.org/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':'mock'},body:JSON.stringify({message:{chat:{id:9,type:'private'},text:'nike air max'}})}),env,{waitUntil(p){task=p}})
@@ -186,4 +186,70 @@ test('falls back to direct store search when no comparison found',async t=>{
 test('non-shekel prices are shown as given, unknown shipping is stated',()=>{
  const c=card({title:'T',stores:[store({name:'S',link:'https://s.example/p',price:'$20.00',extracted_price:20})]})
  assert.match(c.text,/מחיר \$20\.00 · משלוח: לא צוין/)
+})
+
+import {picker} from './worker.js'
+const kv=()=>({m:new Map(),async get(k){const v=this.m.get(k);return v?JSON.parse(v):null},async put(k,v,o){assert.ok(o.expirationTtl>=60);this.m.set(k,v)}})
+async function flow(t,envx,updates){
+ const calls=[],sent=[]
+ t.mock.method(globalThis,'fetch',async(url,opts)=>{
+  if(url.startsWith('https://serpapi.com/')){
+   const eng=new URL(url).searchParams.get('engine');calls.push(eng)
+   if(eng==='google_shopping')return Response.json({shopping_results:[
+    {title:'Air Max 90',product_id:'1',immersive_product_page_token:'tok1',thumbnail:'https://example.org/1.jpg',price:'₪400',source:'A'},
+    {title:'Air Max 270',product_id:'2',immersive_product_page_token:'tok2',thumbnail:'https://example.org/2.jpg',price:'₪300',source:'B'}]})
+   return Response.json({product_results:{title:'Air Max 270',stores}})
+  }
+  sent.push({method:url.split('/').pop(),...JSON.parse(opts.body)})
+  return Response.json({ok:true,result:{}})
+ })
+ for(const u of updates){
+  let task
+  await worker.fetch(new Request('https://example.org/telegram',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':'mock'},body:JSON.stringify(u)}),envx,{waitUntil(p){task=p}})
+  await task
+ }
+ return {calls,sent}
+}
+const msg=(text,id=9)=>({message:{chat:{id,type:'private'},text}})
+const click=(data,id=9)=>({callback_query:{id:'cb',from:{id},data,message:{chat:{id,type:'private'}}}})
+test('with cache: instant ack, photo album and model picker for one API call',async t=>{
+ const e={...env,CACHE:kv()}
+ const {calls,sent}=await flow(t,e,[msg('nike air max')])
+ assert.deepEqual(calls,['google_shopping'])
+ assert.deepEqual(sent.map(x=>x.method),['sendMessage','sendMediaGroup','sendMessage'])
+ assert.equal(sent[0].text,'🔎 מחפש…')
+ const kb=sent[2].reply_markup.inline_keyboard
+ assert.equal(kb.length,2)
+ assert.match(kb[1][0].callback_data,/^p:[a-f0-9]{12}:1$/)
+ assert.ok(new TextEncoder().encode(kb[1][0].callback_data).length<=64)
+})
+test('choosing a model costs one call; repeat choice and repeat search are free',async t=>{
+ const e={...env,CACHE:kv()}
+ const a=await flow(t,e,[msg('nike air max')])
+ const data=a.sent.at(-1).reply_markup.inline_keyboard[1][0].callback_data
+ const b=await flow(t,e,[click(data),click(data),msg('Nike  Air MAX')])
+ assert.deepEqual(b.calls,['google_immersive_product'])
+ const cards=b.sent.filter(x=>x.method==='sendPhoto')
+ assert.equal(cards.length,2)
+ assert.match(cards[0].caption,/חנות זולה/)
+ assert.equal(b.sent.filter(x=>x.method==='answerCallbackQuery').length,2)
+})
+test('expired or forged choices and non-owner clicks spend nothing',async t=>{
+ const e={...env,CACHE:kv()}
+ const {calls,sent}=await flow(t,e,[click('p:aaaaaaaaaaaa:0'),click('p:../x:0'),click('p:aaaaaaaaaaaa:0',8)])
+ assert.equal(calls.length,0)
+ assert.equal(sent.filter(x=>x.method==='sendMessage'&&/פגה/.test(x.text)).length,2)
+ assert.ok(!sent.some(x=>x.chat_id===8&&x.method==='sendMessage'))
+})
+test('/setup is owner only and re-registers webhook with callback updates',async t=>{
+ const other=await flow(t,env,[msg('/setup',8)])
+ assert.ok(!other.sent.some(x=>x.method==='setWebhook'))
+ const {sent}=await flow(t,env,[msg('/setup')])
+ const w=sent.find(x=>x.method==='setWebhook')
+ assert.equal(w.url,'https://example.org/telegram')
+ assert.deepEqual(w.allowed_updates,['message','callback_query'])
+})
+test('picker text lists each model with price and source',()=>{
+ const p=picker([{title:'A',price:'₪10',source:'S'},{title:'B',price:'',source:''}],'abcdefabcdef')
+ assert.match(p.text,/1️⃣ A/);assert.match(p.text,/החל מ־₪10 · S/);assert.match(p.text,/2️⃣ B/)
 })
