@@ -158,7 +158,7 @@ test('default search compares prices, cheapest total first, direct merchant butt
  assert.equal(rows.length,2)
  const first=rows[0].caption||rows[0].text
  assert.ok(first.indexOf('חנות זולה')<first.indexOf('חנות יקרה'))
- assert.match(first,/דירוג המוצר \(כל המוכרים\)/);assert.match(first,/דירוג החנות: ⭐ 4\.5 \(80\)/);assert.match(first,/סה״כ 330 ₪/);assert.match(first,/מחיר 300 ₪ \+ משלוח 30 ₪/);assert.match(first,/סה״כ 500 ₪ · משלוח חינם/)
+ assert.match(first,/דירוג המוצר \(כל המוכרים\)/);assert.match(first,/דירוג החנות: ⭐ 4\.5 \(80\)/);assert.match(first,/סה״כ כולל משלוח 330 ₪/);assert.match(first,/מחיר 300 ₪ \+ משלוח 30 ₪/);assert.match(first,/סה״כ 500 ₪ · משלוח חינם/)
  const urls=rows[0].reply_markup.inline_keyboard.map(r=>r[0].url)
  assert.deepEqual(urls,['https://cheap.example/p/1','https://expensive.example/p/1'])
  assert.ok(!/google\./.test(urls.join()))
@@ -252,4 +252,18 @@ test('/setup is owner only and re-registers webhook with callback updates',async
 test('picker text lists each model with price and source',()=>{
  const p=picker([{title:'A',price:'₪10',source:'S'},{title:'B',price:'',source:''}],'abcdefabcdef')
  assert.match(p.text,/1️⃣ A/);assert.match(p.text,/החל מ־₪10 · S/);assert.match(p.text,/2️⃣ B/)
+})
+
+test('private marketplace listings are separated, unranked and flagged; costly shipping is flagged',()=>{
+ const st=[
+  store({name:'eBay - ahlanz',link:'https://www.ebay.com/itm/1',price:'₪112.11',extracted_price:112.11,shipping:'₪272.40',shipping_extracted:272.4,total:'₪384.51',extracted_total:384.51,details_and_offers:[{text:'Pre-owned'}]}),
+  store({name:'Nike IL',link:'https://nike.example/p',price:'₪500',extracted_price:500,shipping:'חינם',total:'₪500',extracted_total:500})]
+ const c=card({title:'Air Max',stores:st})
+ assert.ok(c.text.indexOf('🥇 Nike IL')<c.text.indexOf('♻️ מוכרים פרטיים'))
+ assert.match(c.text,/♻️ eBay - ahlanz · משומש/)
+ assert.match(c.text,/מחיר 112\.11 ₪ \+ משלוח 272\.40 ₪/)
+ assert.match(c.text,/המשלוח יקר ביחס למחיר/)
+ const labels=c.reply_markup.inline_keyboard.map(r=>r[0].text)
+ assert.equal(labels[0],'🥇 Nike IL · 500 ₪')
+ assert.equal(labels[1],'♻️ eBay - ahlanz · 384.51 ₪ כולל משלוח')
 })
